@@ -13,15 +13,25 @@ function draw(){
   document.body.style.setProperty('--tone','#'+hex)
   selection.textContent=types[line]+' · '+label
   render()
+  updatePalette()
+  products.querySelectorAll('[data-line]').forEach((button,i)=>button.setAttribute('aria-pressed',String(line===i)))
+}
+function updatePalette(){
+  if(palette.dataset.query===q.value){
+    palette.querySelectorAll('[data-color]').forEach(button=>button.setAttribute('aria-pressed',String(+button.dataset.color===chosen)))
+    return
+  }
+  palette.dataset.query=q.value
+  palette.scrollTop=0
   palette.innerHTML=colors.map((v,i)=>{
     let [n,c]=v.split('#')
     return clean(n).includes(clean(q.value))?'<button type="button" title="'+n+'" aria-label="'+n+'" style="--c:#'+c+'" aria-pressed="'+(chosen===i)+'" data-color="'+i+'"></button>':''
   }).join('')||'Sin coincidencias'
-  products.innerHTML=types.map((n,i)=>'<button type="button" style="--c:#'+['ffce18','ed7929','087abf','b53278'][i]+'" aria-pressed="'+(line===i)+'" data-line="'+i+'">'+n+'<span>'+desc[i]+'</span></button>').join('')
 }
-palette.addEventListener('click',e=>{const b=e.target.closest('[data-color]');if(b){chosen=+b.dataset.color;draw();if(base&&!mask.some(Boolean))message('Color '+tone.textContent+' elegido. Toca la pared o marca su contorno para verlo en tu foto.')}})
+products.innerHTML=types.map((n,i)=>'<button type="button" style="--c:#'+['ffce18','ed7929','087abf','b53278'][i]+'" aria-pressed="'+(line===i)+'" data-line="'+i+'">'+n+'<span>'+desc[i]+'</span></button>').join('')
+palette.addEventListener('click',e=>{const b=e.target.closest('[data-color]');if(b){chosen=+b.dataset.color;draw();if(base&&!maskWeight)message('Color '+tone.textContent+' elegido. Toca la pared o marca su contorno para verlo en tu foto.')}})
 products.addEventListener('click',e=>{const b=e.target.closest('[data-line]');if(b){line=+b.dataset.line;draw();}})
-q.oninput=draw
+q.oninput=updatePalette
 function change(i,d){bag[i].num+=d;if(bag[i].num<=0)bag.splice(i,1);showCart()}
 function showCart(){
   count.textContent=bag.reduce((a,b)=>a+b.num,0)
@@ -40,16 +50,14 @@ document.querySelector('form').onsubmit=e=>{
   showCart()
 }
 const ctx=pic.getContext('2d',{willReadFrequently:true})
-let base,out,mask,w,h,mode='auto',historyMasks=[],last=null,original=false,seq=0,points=[],activePointer=null
+let base,out,mask,w,h,maskWeight=0,maskLighting=0,mode='auto',historyMasks=[],last=null,original=false,seq=0,points=[],activePointer=null
 const modeSettings={auto:20,brush:40,erase:32}
 function message(msg,warn=false){info.textContent=msg;info.classList.toggle('warn',warn)}
 function render(){
   if(!base)return
   original=false;compare.textContent='Ver original'
   let c=colors[chosen].split('#')[1].match(/../g).map(v=>parseInt(v,16)),src=base.data,dst=out.data
-  let sum=0,n=0
-  for(let j=0;j<mask.length;j++)if(mask[j]){sum+=.2126*src[j*4]+.7152*src[j*4+1]+.0722*src[j*4+2];n++}
-  let avg=sum/(n||1)
+  const avg=maskLighting/(maskWeight||1)
   dst.set(src)
   for(let j=0;j<mask.length;j++)if(mask[j]){
     let i=j*4,delta=.2126*src[i]+.7152*src[i+1]+.0722*src[i+2]-avg,alpha=mask[j]/255
@@ -63,6 +71,19 @@ function render(){
   if(mode==='outline')drawOutline()
   undo.disabled=!historyMasks.length&&!points.length
 }
+// Recolor from the immutable photo and the current mask, including partial contours.
+function refreshMask(){
+  maskWeight=maskLighting=0
+  const pixels=base.data
+  for(let j=0;j<mask.length;j++){
+    const weight=mask[j]
+    if(!weight)continue
+    const i=j*4
+    maskWeight+=weight
+    maskLighting+=weight*(.2126*pixels[i]+.7152*pixels[i+1]+.0722*pixels[i+2])
+  }
+  render()
+}
 function remember(){historyMasks.push(mask.slice());if(historyMasks.length>12)historyMasks.shift()}
 function flood(x,y,demo=false){
   const result=wallRegion(base.data,w,h,x,y,Number(radius.value),demo?.98:.60)
@@ -73,7 +94,7 @@ function flood(x,y,demo=false){
   if(result.count<12){message('La zona es muy pequeña. Toca otra parte de la pared o marca su contorno.',true);return false}
   remember()
   for(let i=0;i<mask.length;i++)if(result.selected[i])mask[i]=255
-  render()
+  refreshMask()
   if(!demo)message('Color aplicado a la zona seleccionada. Si tocó un mueble o una puerta, deshaz o usa el borrador.')
   return true
 }
@@ -86,7 +107,7 @@ function loadPhoto(url,demo){
     let scale=Math.min(1,1400/Math.max(image.width,image.height))
     pic.width=w=Math.max(1,Math.round(image.width*scale));pic.height=h=Math.max(1,Math.round(image.height*scale))
     ctx.drawImage(image,0,0,w,h);base=ctx.getImageData(0,0,w,h);out=ctx.createImageData(w,h)
-    mask=new Uint8Array(w*h);historyMasks=[];last=null;points=[];activePointer=null
+    mask=new Uint8Array(w*h);maskWeight=maskLighting=0;historyMasks=[];last=null;points=[];activePointer=null
     modeSettings.auto=20;setMode('auto')
     $('photoLabel').textContent=demo?'Foto de ejemplo':'Tu foto · lista para simular'
     $('uploadBtn').textContent=demo?'Subir una foto de mi espacio':'Cambiar foto'
@@ -149,7 +170,7 @@ $('applyOutline').onclick=()=>{
   remember()
   for(let j=0;j<mask.length;j++)mask[j]=Math.max(mask[j],alpha[j*4+3])
   points=[];$('applyOutline').disabled=true
-  render();message('Contorno aplicado. Solo se pintó la superficie delimitada; usa el borrador para retirar color de objetos dentro.')
+  refreshMask();message('Contorno aplicado. Solo se pintó la superficie delimitada; usa el borrador para retirar color de objetos dentro.')
 }
 $('cancelOutline').onclick=()=>{points=[];$('applyOutline').disabled=true;render();message('Contorno cancelado. Marca las esquinas para empezar de nuevo.')}
 function brush(p){
@@ -161,10 +182,10 @@ function brush(p){
       mask.fill(mode==='brush'?255:0,row*w+Math.max(0,Math.ceil(a-dx)),row*w+Math.min(w,Math.floor(a+dx)+1))
     }
   }
-  last=[x,y];render()
+  last=[x,y];refreshMask()
 }
 pic.onpointerdown=e=>{
-  if(!base||e.button!==0)return
+  if(!base||e.button!==0||!e.isPrimary)return
   const p=position(e);if(!p)return
   if(original)render()
   if(mode==='outline'){
@@ -174,12 +195,15 @@ pic.onpointerdown=e=>{
   else{remember();last=null;activePointer=e.pointerId;pic.setPointerCapture(e.pointerId);brush(p)}
 }
 pic.onpointermove=e=>{if((mode==='brush'||mode==='erase')&&activePointer===e.pointerId){const p=position(e);if(p)brush(p);else last=null}}
-pic.onpointerup=pic.onpointercancel=()=>{activePointer=null;last=null}
+pic.onpointerup=pic.onpointercancel=pic.onlostpointercapture=e=>{
+  if(activePointer!==e.pointerId)return
+  activePointer=null;last=null
+}
 undo.onclick=()=>{
   if(points.length){points.pop();$('applyOutline').disabled=points.length<3;render();message('Último punto eliminado.');return}
-  if(historyMasks.length){mask=historyMasks.pop();render();message('Último cambio deshecho.')}
+  if(historyMasks.length){mask=historyMasks.pop();refreshMask();message('Último cambio deshecho.')}
 }
-reset.onclick=()=>{if(base){remember();mask.fill(0);points=[];$('applyOutline').disabled=true;render();message('Pintura eliminada. Selecciona una zona para empezar de nuevo.')}}
+reset.onclick=()=>{if(base){remember();mask.fill(0);points=[];$('applyOutline').disabled=true;refreshMask();message('Pintura eliminada. Selecciona una zona para empezar de nuevo.')}}
 compare.onclick=()=>{if(!base)return;original=!original;ctx.putImageData(original?base:out,0,0);if(!original&&mode==='outline')drawOutline();compare.textContent=original?'Ver resultado':'Ver original'}
 save.onclick=()=>{
   if(!base)return
